@@ -1,7 +1,4 @@
-// icons8-dl parses command-line arguments and runs the tool's commands:
-// downloading icons for one or more styles, and listing/searching the available
-// styles ("platforms") from the Icons8 website API.
-package main
+package cli
 
 import (
 	"context"
@@ -14,10 +11,15 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/alexander-danilenko/icons8-dl/internal/application"
+	"github.com/alexander-danilenko/icons8-dl/internal/domain"
+	"github.com/alexander-danilenko/icons8-dl/internal/infrastructure/api"
+	"github.com/alexander-danilenko/icons8-dl/internal/infrastructure/fs"
+	"github.com/alexander-danilenko/icons8-dl/internal/infrastructure/render"
 )
 
 // requestTimeout bounds every HTTP request.
@@ -28,14 +30,11 @@ const requestTimeout = 30 * time.Second
 // error (exit 1), so the cancellation is not reported as a failure.
 const exitInterrupted = 130
 
-// sizeChoices are the accepted --size values (default is the last).
-var sizeChoices = []string{"24", "48", "96", "192", "384", "512"}
-
-// endpoints holds the API and image base URLs; overridable in tests.
-type endpoints struct {
-	apiBaseURL       string
-	dlBaseURL        string
-	platformsBaseURL string
+// Endpoints holds the API and image base URLs; overridable in tests.
+type Endpoints struct {
+	IconsBaseURL      string
+	DownloadBaseURL   string
+	StylePacksBaseURL string
 }
 
 // options are the resolved command-line flag values shared by every command.
@@ -46,22 +45,18 @@ type options struct {
 	verbose   bool
 }
 
-// runMain wires the real endpoints and signal handling, then hands off to run.
-// main() calls this so main.go stays a bare entry point.
-func runMain(args []string, version string) int {
+// Main wires the real signal handling and hands off to run. It is the process
+// entry point called by package main, which supplies the production endpoints.
+func Main(args []string, version string, stdout, stderr io.Writer, ep Endpoints) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	return run(ctx, args, version, os.Stdout, os.Stderr, endpoints{
-		apiBaseURL:       defaultBaseURL,
-		dlBaseURL:        downloadBaseURL,
-		platformsBaseURL: defaultPlatformsBaseURL,
-	})
+	return run(ctx, args, version, stdout, stderr, ep)
 }
 
 // run parses flags once, then dispatches to a subcommand or a download. All
 // commands share the same flags, so --no-cache and --verbose apply uniformly.
 // User output goes to stdout; the progress bar and verbose logs go to stderr.
-func run(ctx context.Context, args []string, version string, stdout, stderr io.Writer, ep endpoints) int {
+func run(ctx context.Context, args []string, version string, stdout, stderr io.Writer, ep Endpoints) int {
 	opts, positional, code, done := parse(args, version, stdout, stderr)
 	if done {
 		return code
@@ -70,7 +65,7 @@ func run(ctx context.Context, args []string, version string, stdout, stderr io.W
 	logger := newLogger(opts.verbose, stderr)
 
 	// The first positional token selects the command; anything else is a set of
-	// style codes to download.
+	// style-pack codes to download.
 	if len(positional) > 0 {
 		switch positional[0] {
 		case "list":
@@ -88,10 +83,10 @@ func run(ctx context.Context, args []string, version string, stdout, stderr io.W
 	return runDownload(ctx, opts, positional, stdout, stderr, ep, logger)
 }
 
-// runDownload fetches and downloads icons for every requested style, each into
-// its own title-named subdirectory of the target directory.
-func runDownload(ctx context.Context, opts options, styles []string, stdout, stderr io.Writer, ep endpoints, logger *slog.Logger) int {
-	if len(styles) == 0 {
+// runDownload fetches and downloads icons for every requested style pack, each
+// into its own title-named subdirectory of the target directory.
+func runDownload(ctx context.Context, opts options, packs []string, stdout, stderr io.Writer, ep Endpoints, logger *slog.Logger) int {
+	if len(packs) == 0 {
 		fmt.Fprintln(stdout, "Error: at least one style is required")
 		return 1
 	}
@@ -102,16 +97,24 @@ func runDownload(ctx context.Context, opts options, styles []string, stdout, std
 		return 1
 	}
 
-	// Validate every requested style against the live platform list before doing
-	// any filesystem work, so a typo fails fast without creating a target
-	// directory. The same list supplies human titles for directory naming, so
-	// it is fetched only once.
-	apiHTTP := apiHTTPClient()
 	apiLog := logger.With("component", "api")
 	cliLog := logger.With("component", "cli")
-	platformsBar := newThrobber(stderr, "Fetching styles...")
-	platforms, err := fetchAllPlatforms(ctx, apiHTTP, ep.platformsBaseURL, opts.noCache, apiLog, platformsBar.step)
-	platformsBar.stop()
+	cat := &api.Catalog{
+		HTTP:              apiHTTPClient(),
+		IconsBaseURL:      ep.IconsBaseURL,
+		StylePacksBaseURL: ep.StylePacksBaseURL,
+		NoCache:           opts.noCache,
+		Log:               apiLog,
+	}
+	ws := fs.Workspace{}
+
+	// Validate every requested pack against the live style-pack list before doing
+	// any filesystem work, so a typo fails fast without creating a target
+	// directory. The same list supplies human titles for directory naming, so it
+	// is fetched only once.
+	packsBar := render.NewThrobber(stderr, "Fetching styles...")
+	stylePacks, err := application.List(ctx, cat, packsBar.Step)
+	packsBar.Stop()
 	if err != nil {
 		if ctx.Err() != nil {
 			return abort(stdout, cliLog)
@@ -119,12 +122,12 @@ func runDownload(ctx context.Context, opts options, styles []string, stdout, std
 		fmt.Fprintln(stdout, "Error: could not fetch the style list to validate input: "+err.Error())
 		return 1
 	}
-	if unknown := unknownStyles(styles, platforms); len(unknown) > 0 {
+	if unknown := application.UnknownPacks(packs, stylePacks); len(unknown) > 0 {
 		fmt.Fprintln(stdout, "Error: unknown style(s): "+strings.Join(unknown, ", "))
 		fmt.Fprintln(stdout, "Run 'icons8-dl list' to see every style, or 'icons8-dl search <query>' to find one.")
 		return 1
 	}
-	titles := platformTitles(platforms)
+	titles := application.PackTitles(stylePacks)
 
 	if err := os.MkdirAll(baseTarget, 0o755); err != nil {
 		fmt.Fprintln(stdout, "Error: could not create target directory: "+err.Error())
@@ -132,20 +135,19 @@ func runDownload(ctx context.Context, opts options, styles []string, stdout, std
 	}
 
 	cliLog.Info("Starting download to: " + baseTarget)
-	cliLog.Info(fmt.Sprintf("Parameters: size=%s, styles=%s",
-		opts.size, strings.Join(styles, ",")))
+	cliLog.Info(fmt.Sprintf("Parameters: size=%s, styles=%s", opts.size, strings.Join(packs, ",")))
 
 	fmt.Fprintf(stdout, "Downloading to %s (size %spx)\n", baseTarget, opts.size)
-	fmt.Fprintf(stdout, "Styles: %s\n", strings.Join(styles, ", "))
+	fmt.Fprintf(stdout, "Styles: %s\n", strings.Join(packs, ", "))
 
 	sizeInt, _ := strconv.Atoi(opts.size) // validated in parse
 
-	// Phase 1: fetch every style's icon list concurrently into one queue. Assembly
-	// is all-or-nothing — the first failure aborts the whole run before anything is
-	// downloaded.
-	fetchBar := newThrobber(stderr, "Fetching icons...")
-	queue, counts, err := assembleQueue(ctx, apiHTTP, ep.apiBaseURL, styles, titles, baseTarget, opts.noCache, apiLog, fetchBar.addPage)
-	fetchBar.stop()
+	// Phase 1: fetch every pack's icon list concurrently into one queue. Assembly
+	// is all-or-nothing — the first failure aborts before anything is downloaded.
+	fetchBar := render.NewThrobber(stderr, "Fetching icons...")
+	queue, counts, err := application.Assemble(ctx, cat, ws,
+		application.AssembleRequest{Packs: packs, Titles: titles, BaseTarget: baseTarget}, fetchBar.AddPage)
+	fetchBar.Stop()
 	if err != nil {
 		if ctx.Err() != nil {
 			return abort(stdout, cliLog)
@@ -155,17 +157,17 @@ func runDownload(ctx context.Context, opts options, styles []string, stdout, std
 		return 1
 	}
 
-	// Report per-style counts in the requested order (assembly ran concurrently),
+	// Report per-pack counts in the requested order (assembly ran concurrently),
 	// and remember the ordered titles for grouping the failure report.
-	orderedTitles := make([]string, 0, len(styles))
-	for _, style := range styles {
-		title := style
-		if t, ok := titles[style]; ok && t != "" {
+	orderedTitles := make([]string, 0, len(packs))
+	for _, pack := range packs {
+		title := pack
+		if t, ok := titles[pack]; ok && t != "" {
 			title = t
 		}
 		orderedTitles = append(orderedTitles, title)
-		subdir := filepath.Join(baseTarget, safeStyleDir(title))
-		fmt.Fprintf(stdout, "%s -> %s: %d icons\n", style, subdir, counts[style])
+		subdir := filepath.Join(baseTarget, domain.SafeStyleDir(title))
+		fmt.Fprintf(stdout, "%s -> %s: %d icons\n", pack, subdir, counts[pack])
 	}
 
 	if len(queue) == 0 {
@@ -176,10 +178,14 @@ func runDownload(ctx context.Context, opts options, styles []string, stdout, std
 
 	// Phase 2: download the whole queue in a single pass with one shared client
 	// and one progress bar.
-	bar := newProgressBar(stderr, len(queue))
-	downloaded, failures := downloadAll(ctx, newDownloadClient(requestTimeout), ep.dlBaseURL,
-		queue, sizeInt, logger.With("component", "download"), bar.add)
-	bar.finish()
+	dl := &api.Downloader{
+		HTTP:    api.NewDownloadClient(requestTimeout),
+		BaseURL: ep.DownloadBaseURL,
+		Log:     logger.With("component", "download"),
+	}
+	bar := render.NewProgressBar(stderr, len(queue))
+	downloaded, failures := application.DownloadQueue(ctx, dl, queue, sizeInt, bar.Add)
+	bar.Finish()
 
 	// A Ctrl+C during the download pass cancels every in-flight request, so those
 	// icons come back as failures. Report the interrupt cleanly instead of dumping
@@ -191,9 +197,18 @@ func runDownload(ctx context.Context, opts options, styles []string, stdout, std
 	}
 
 	fmt.Fprintf(stdout, "\nDone: %d downloaded, %d failed -> %s\n", downloaded, len(failures), baseTarget)
-	printFailures(stdout, failures, orderedTitles)
+	render.PrintFailures(stdout, renderFailures(failures), orderedTitles)
 	cliLog.Info(fmt.Sprintf("Download completed: %d succeeded, %d failed", downloaded, len(failures)))
 	return 0
+}
+
+// renderFailures adapts application failures into the render layer's value type.
+func renderFailures(failures []application.Failed) []render.Failure {
+	out := make([]render.Failure, len(failures))
+	for i, f := range failures {
+		out[i] = render.Failure{Pack: f.Pack, Icon: f.Icon}
+	}
+	return out
 }
 
 // abort reports a clean user interrupt (Ctrl+C) and returns the SIGINT exit
@@ -205,51 +220,44 @@ func abort(stdout io.Writer, log *slog.Logger) int {
 	return exitInterrupted
 }
 
-// runList fetches every platform and prints it as a title-sorted table.
-func runList(ctx context.Context, stdout, stderr io.Writer, ep endpoints, noCache bool, log *slog.Logger) int {
-	bar := newThrobber(stderr, "Fetching styles...")
-	platforms, err := fetchAllPlatforms(ctx, apiHTTPClient(), ep.platformsBaseURL, noCache, log, bar.step)
-	bar.stop()
+// runList fetches every style pack and prints it as a title-sorted table.
+func runList(ctx context.Context, stdout, stderr io.Writer, ep Endpoints, noCache bool, log *slog.Logger) int {
+	cat := &api.Catalog{HTTP: apiHTTPClient(), StylePacksBaseURL: ep.StylePacksBaseURL, NoCache: noCache, Log: log}
+	bar := render.NewThrobber(stderr, "Fetching styles...")
+	packs, err := application.List(ctx, cat, bar.Step)
+	bar.Stop()
 	if err != nil {
 		fmt.Fprintln(stdout, "Error: could not fetch platforms: "+err.Error())
 		return 1
 	}
-	printPlatforms(stdout, platforms)
+	render.PrintIconStylePacks(stdout, packs)
 	return 0
 }
 
-// runSearch prints the platforms whose code or title contains query
+// runSearch prints the style packs whose code or title contains query
 // (case-insensitive), sorted by title.
-func runSearch(ctx context.Context, stdout, stderr io.Writer, ep endpoints, query string, noCache bool, log *slog.Logger) int {
-	bar := newThrobber(stderr, "Fetching styles...")
-	platforms, err := fetchAllPlatforms(ctx, apiHTTPClient(), ep.platformsBaseURL, noCache, log, bar.step)
-	bar.stop()
+func runSearch(ctx context.Context, stdout, stderr io.Writer, ep Endpoints, query string, noCache bool, log *slog.Logger) int {
+	cat := &api.Catalog{HTTP: apiHTTPClient(), StylePacksBaseURL: ep.StylePacksBaseURL, NoCache: noCache, Log: log}
+	bar := render.NewThrobber(stderr, "Fetching styles...")
+	matched, err := application.Search(ctx, cat, query, bar.Step)
+	bar.Stop()
 	if err != nil {
 		fmt.Fprintln(stdout, "Error: could not fetch platforms: "+err.Error())
 		return 1
-	}
-
-	q := strings.ToLower(query)
-	var matched []Platform
-	for _, p := range platforms {
-		if strings.Contains(strings.ToLower(p.APICode), q) ||
-			strings.Contains(strings.ToLower(p.Title), q) {
-			matched = append(matched, p)
-		}
 	}
 
 	if len(matched) == 0 {
 		fmt.Fprintln(stdout, "No platforms match: "+query)
 		return 0
 	}
-	printPlatforms(stdout, matched)
+	render.PrintIconStylePacks(stdout, matched)
 	return 0
 }
 
 // parse builds the flag set and validates flags for every command, gathering
-// positional arguments (the command and/or style codes). Flags and positionals
-// may interleave. When done is true the caller should return code immediately
-// (help, version, or a validation error).
+// positional arguments (the command and/or style-pack codes). Flags and
+// positionals may interleave. When done is true the caller should return code
+// immediately (help, version, or a validation error).
 func parse(args []string, version string, stdout, stderr io.Writer) (opts options, positional []string, code int, done bool) {
 	fs := flag.NewFlagSet("icons8-dl", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -289,29 +297,13 @@ func parse(args []string, version string, stdout, stderr io.Writer) (opts option
 		return opts, nil, 0, true
 	}
 
-	if !validSize(opts.size) {
+	if !domain.ValidSize(opts.size) {
 		fmt.Fprintf(stderr, "Error: invalid value for --size: %q (choose from %s)\n",
-			opts.size, "24, 48, 96, 192, 384, 512")
+			opts.size, strings.Join(domain.SizeChoices, ", "))
 		return opts, nil, 2, true
 	}
 
 	return opts, positional, 0, false
-}
-
-func validSize(size string) bool {
-	return slices.Contains(sizeChoices, size)
-}
-
-// safeStyleDir turns a style title or code into a single safe path component.
-// It sanitizes filesystem-unsafe characters and neutralizes "." / ".." so a
-// user-supplied style code can never resolve the download directory outside the
-// target directory.
-func safeStyleDir(name string) string {
-	s := sanitizeFilename(name)
-	if s == "" || s == "." || s == ".." {
-		return "_"
-	}
-	return s
 }
 
 // resolveTargetDir returns the absolute target directory, defaulting to the
@@ -331,9 +323,9 @@ func resolveTargetDir(targetDir string) (string, error) {
 	return abs, nil
 }
 
-// apiHTTPClient returns the HTTP client used for API (icon-list and platforms)
+// apiHTTPClient returns the HTTP client used for API (icon-list and style-pack)
 // requests, bounded by a whole-operation timeout. Downloads use a separately
-// tuned client (see newDownloadClient).
+// tuned client (see api.NewDownloadClient).
 func apiHTTPClient() *http.Client {
 	return &http.Client{Timeout: requestTimeout}
 }
@@ -348,39 +340,13 @@ func newLogger(verbose bool, stderr io.Writer) *slog.Logger {
 	return slog.New(slog.NewJSONHandler(io.Discard, nil))
 }
 
-// unknownStyles returns the requested style codes that do not match any
-// platform apiCode (exact, case-sensitive), preserving the input order.
-func unknownStyles(styles []string, platforms []Platform) []string {
-	valid := make(map[string]bool, len(platforms))
-	for _, p := range platforms {
-		valid[p.APICode] = true
-	}
-	var unknown []string
-	for _, s := range styles {
-		if !valid[s] {
-			unknown = append(unknown, s)
-		}
-	}
-	return unknown
-}
-
-// platformTitles maps each platform apiCode to its human title, used for
-// directory naming.
-func platformTitles(platforms []Platform) map[string]string {
-	titles := make(map[string]string, len(platforms))
-	for _, p := range platforms {
-		titles[p.APICode] = p.Title
-	}
-	return titles
-}
-
 func usage(w io.Writer) {
 	fmt.Fprint(w, `icons8-dl - download icons from Icons8.com
 
 Usage:
-  icons8-dl <style>... [options]   Download icons for one or more styles
-  icons8-dl list                   List every available style (code + title)
-  icons8-dl search <query>         Search styles by code or title
+  icons8-dl <style-pack>... [options]   Download icons for one or more style packs
+  icons8-dl list                        List every available icon style pack (code + title)
+  icons8-dl search <query>              Search icon style packs by code or title
 
 Options (apply to every command):
   -d, --target-directory <dir>   Target directory (default: current directory)
@@ -390,7 +356,7 @@ Options (apply to every command):
       --version                  Show version and exit
   -h, --help                     Show this help and exit
 
-Each style downloads into its own <target>/<Title>/ subdirectory. Use
-'icons8-dl list' to discover style codes.
+Each icon style pack downloads into its own <target>/<Title>/ subdirectory. Use
+'icons8-dl list' to discover style-pack codes.
 `)
 }
