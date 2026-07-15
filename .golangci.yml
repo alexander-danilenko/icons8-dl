@@ -1,0 +1,84 @@
+# Strict golangci-lint configuration (v2 format).
+#
+# Philosophy: explicit, strict, and self-enforcing. `depguard` mechanically
+# forbids any non-standard-library import so the "standard library only" rule
+# cannot silently regress. Validate this file with `golangci-lint config verify`
+# and migrate it with `golangci-lint migrate` after tool upgrades.
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  default: none
+  enable:
+    - bodyclose # HTTP/response bodies must be closed
+    - depguard # enforce standard-library-only imports (see settings)
+    - errcheck # unchecked errors
+    - errorlint # correct error wrapping / comparison
+    - gocritic # opinionated correctness & style checks
+    - govet # go vet
+    - ineffassign # ineffectual assignments
+    - misspell # commonly misspelled English
+    - nakedret # naked returns in longer functions
+    - revive # broad style linter (golint successor)
+    - staticcheck # includes gosimple + stylecheck in v2
+    - unconvert # redundant type conversions
+    - unused # unused code
+
+  settings:
+    errcheck:
+      check-type-assertions: true
+      # Terminal writes to stdout/stderr are best-effort; ignoring their error
+      # is idiomatic for a CLI and avoids noise on every status line.
+      exclude-functions:
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
+    depguard:
+      # Allow-only: the standard library and this module are permitted; every
+      # other import (golang.org/x, github.com/*, anything) is denied. This is
+      # the mechanical guard behind the "standard library only" rule.
+      rules:
+        standard-library-only:
+          files:
+            - $all
+          allow:
+            - $gostd
+            - github.com/alexander-danilenko/icons8-dl
+    revive:
+      rules:
+        - name: blank-imports
+        - name: context-as-argument
+        - name: error-naming
+        - name: error-return
+        - name: error-strings
+        - name: errorf
+        - name: exported
+        - name: if-return
+        - name: increment-decrement
+        - name: indent-error-flow
+        - name: package-comments
+        - name: range
+        - name: receiver-naming
+        - name: time-naming
+        - name: unexported-return
+        - name: unreachable-code
+        - name: var-declaration
+
+  exclusions:
+    generated: lax
+    rules:
+      # Tests may leave some best-effort errors unchecked for brevity.
+      - path: _test\.go
+        linters:
+          - errcheck
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/alexander-danilenko/icons8-dl

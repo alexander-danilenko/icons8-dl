@@ -28,5 +28,24 @@ go.work.sum
 .env
 
 # Editor/IDE
-# .idea/
-# .vscode/
+.idea/
+.vscode/
+
+# Claude Code local settings — not tracked in git
+/.claude/
+
+# Compiled binary
+/icons8-dl
+
+# GoReleaser output
+/dist/
+
+# Local-only working docs (plans, brainstorms) — not tracked in git
+/docs/
+
+# Session log files produced by the tool
+*.log
+
+# OS
+.DS_Store
+._*
