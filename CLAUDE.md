@@ -123,13 +123,17 @@ Layers listed inner → outer. `→` shows allowed dependencies.
   - `icon.go` — `Icon`, `IconResponse`, `IconStylePack`, `IconStylePackResponse`
     (entity types; JSON tags match the wire and are parity-pinned).
   - `filename.go` — `SanitizeFilename`, `SafeStyleDir`, `ResolveNames` (pure
-    filename rules; no filesystem access).
+    filename rules; no filesystem access). `ResolveNames` resolves from the icon
+    batch alone (within-batch `(n)` dedup, order-deterministic), so names are
+    stable across runs and the caller can skip files already on disk.
   - `catalog_rules.go` — `PageSize`, `StylePackPageSize`, `SizeChoices`,
     `ValidSize`, `IsShortPage` (pagination + size rules).
 - **`internal/application`** (→ `domain`)
   - `ports.go` — `Catalog`, `Downloader`, `Workspace` (port interfaces).
-  - `download.go` — `Queued`, `Failed`, `AssembleRequest`, `Assemble`,
-    `DownloadQueue` (download use-cases + concurrency).
+  - `download.go` — `Queued`, `Failed`, `AssembleRequest` (has `Force`),
+    `AssembleResult` (`Queue`, `Counts`, `Skipped`), `Assemble`, `DownloadQueue`
+    (download use-cases + concurrency). `Assemble` skips icons whose file already
+    exists unless `Force` is set (resume).
   - `catalog.go` — `List`, `Search`, `UnknownPacks`, `PackTitles`.
 - **`internal/infrastructure/api`** (→ `application`, `domain`)
   - `catalog.go` — `Catalog` (`Icons`, `IconStylePacks`), `DefaultIconsBaseURL`,
@@ -178,6 +182,15 @@ target directory is the current directory, downloads nest under
 `<target>/<Title>/`, and `list` / `search` subcommands expose the style-packs
 endpoint. Do not "restore" the old `--style` flag or Downloads-folder default in
 the name of parity.
+
+**Re-run behavior intentionally diverges too.** The Python tool (and the Go
+tool's earlier form) treated files already on disk as taken names and
+re-downloaded them under `(n)` suffixes, so a re-run duplicated everything. The
+Go tool instead **skips icons whose file already exists** (resume), and
+`--force`/`-f` re-downloads and overwrites. Filenames do not encode icon size, so
+a re-run at a different `--size` is skipped, not refreshed — `--force` is the
+escape hatch, and the CLI prints a size caveat when it skips. Do not
+"restore" the suffix-on-re-run behavior in the name of parity.
 
 The **per-session file logger has been intentionally removed.** The Go tool does
 not create any log file. Detail is available on demand via `--verbose`/`-v`,

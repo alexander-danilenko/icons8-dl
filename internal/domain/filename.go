@@ -30,17 +30,15 @@ func SafeStyleDir(name string) string {
 	return s
 }
 
-// ResolveNames maps each icon's ID to a unique ".png" filename, given the
-// filenames already taken in the destination directory (compared
-// case-insensitively). Within-batch duplicates receive auto-incrementing "(n)"
-// suffixes. Icons are processed in the given order, so the result is
-// deterministic. This is a pure rule: it performs no filesystem access — the
-// caller supplies the taken names and joins the results with a directory.
-func ResolveNames(icons []Icon, taken []string) map[string]string {
-	takenSet := make(map[string]bool, len(taken))
-	for _, name := range taken {
-		takenSet[strings.ToLower(name)] = true
-	}
+// ResolveNames maps each icon's ID to a unique ".png" filename. Names come
+// solely from the icon batch: within-batch duplicates receive auto-incrementing
+// "(n)" suffixes (compared case-insensitively), and icons are processed in the
+// given order, so the assignment is deterministic and stable across runs —
+// independent of what is already on disk. That stability lets the caller skip an
+// icon whose resolved file already exists (resume) instead of re-downloading it
+// under a new suffix. This is a pure rule: it performs no filesystem access.
+func ResolveNames(icons []Icon) map[string]string {
+	takenSet := make(map[string]bool, len(icons))
 
 	result := make(map[string]string, len(icons))
 	counts := make(map[string]int)

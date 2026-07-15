@@ -11,6 +11,7 @@ runtime to install.
 - 🎨 **Icon Style Pack Filtering**: Download icons filtered by a specific icon style pack
 - 📥 **Parallel Downloads**: Fast, automatic parallelism — no configuration needed
 - 💾 **Smart Caching**: Response caching to minimize API calls on repeat runs
+- ⏭️ **Resumable Downloads**: Re-runs skip icons already on disk (`--force` to re-download)
 - 📂 **Organized Output**: Each icon style pack nests under its own `<target>/<Title>/` subdirectory
 - 🎯 **Multiple Sizes**: 24px, 48px, 96px, 192px, 384px, or 512px
 - 📊 **Progress Tracking**: A spin throbber while fetching API pages plus a minimal progress bar while downloading (both printed to stderr, shown only in a terminal) and a one-line summary
@@ -80,17 +81,24 @@ icons8-dl search windows   # packs whose code or title matches "windows"
 ### ⚙️ Command Options
 
 Options apply to every command (download, `list`, and `search`) and may appear
-before, between, or after positional arguments. `--size` and `--target-directory`
-are only meaningful for downloads; `--no-cache` and `--verbose` affect all three:
+before, between, or after positional arguments. `--size`, `--target-directory`,
+and `--force` are only meaningful for downloads; `--no-cache` and `--verbose`
+affect all three:
 
 |               Option | Short | Description                                                         |
 | -------------------: | ----- | ------------------------------------------------------------------- |
 | `--target-directory` | `-d`  | Target directory for downloaded icons (default: current directory)  |
 |             `--size` | `-s`  | Icon size: `24`, `48`, `96`, `192`, `384`, or `512` (default: `512`)|
+|            `--force` | `-f`  | Re-download and overwrite files that already exist                  |
 |         `--no-cache` | `-C`  | Disable response caching                                            |
 |          `--verbose` | `-v`  | Stream verbose JSON logs to stderr                                  |
 |          `--version` |       | Show version and exit                                               |
 |             `--help` |       | Show help message and exit                                          |
+
+By default a re-run **skips icons already on disk**, so an interrupted download
+resumes where it left off and finished packs cost nothing. Because filenames
+don't encode icon size, a file downloaded at one `--size` is skipped rather than
+refreshed at another — use `--force` to re-download and overwrite.
 
 ### 🔍 Finding Icon Style Pack Codes
 

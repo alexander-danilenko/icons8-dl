@@ -43,6 +43,7 @@ type options struct {
 	size      string
 	noCache   bool
 	verbose   bool
+	force     bool
 }
 
 // Main wires the real signal handling and hands off to run. It is the process
@@ -145,8 +146,8 @@ func runDownload(ctx context.Context, opts options, packs []string, stdout, stde
 	// Phase 1: fetch every pack's icon list concurrently into one queue. Assembly
 	// is all-or-nothing — the first failure aborts before anything is downloaded.
 	fetchBar := render.NewThrobber(stderr, "Fetching icons...")
-	queue, counts, err := application.Assemble(ctx, cat, ws,
-		application.AssembleRequest{Packs: packs, Titles: titles, BaseTarget: baseTarget}, fetchBar.AddPage)
+	assembled, err := application.Assemble(ctx, cat, ws,
+		application.AssembleRequest{Packs: packs, Titles: titles, BaseTarget: baseTarget, Force: opts.force}, fetchBar.AddPage)
 	fetchBar.Stop()
 	if err != nil {
 		if ctx.Err() != nil {
@@ -167,13 +168,24 @@ func runDownload(ctx context.Context, opts options, packs []string, stdout, stde
 		}
 		orderedTitles = append(orderedTitles, title)
 		subdir := filepath.Join(baseTarget, domain.SafeStyleDir(title))
-		fmt.Fprintf(stdout, "%s -> %s: %d icons\n", pack, subdir, counts[pack])
+		fmt.Fprintf(stdout, "%s -> %s: %d icons\n", pack, subdir, assembled.Counts[pack])
 	}
 
-	if len(queue) == 0 {
-		fmt.Fprintln(stdout, "No icons found for the requested styles.")
-		fmt.Fprintf(stdout, "\nDone: 0 downloaded, 0 failed -> %s\n", baseTarget)
+	if len(assembled.Queue) == 0 {
+		if assembled.Skipped > 0 {
+			fmt.Fprintf(stdout, "All %d icon(s) already downloaded; nothing to do (use --force to re-download).\n", assembled.Skipped)
+		} else {
+			fmt.Fprintln(stdout, "No icons found for the requested styles.")
+		}
+		fmt.Fprintf(stdout, "\nDone: 0 downloaded, 0 failed, %d skipped -> %s\n", assembled.Skipped, baseTarget)
 		return 0
+	}
+
+	// Some icons already exist on disk and were left in place. Their size is not
+	// encoded in the filename, so a prior download at a different --size looks
+	// identical; --force re-downloads them.
+	if assembled.Skipped > 0 {
+		fmt.Fprintf(stdout, "Skipping %d already-downloaded file(s); they may be a different size — use --force to re-download.\n", assembled.Skipped)
 	}
 
 	// Phase 2: download the whole queue in a single pass with one shared client
@@ -183,8 +195,8 @@ func runDownload(ctx context.Context, opts options, packs []string, stdout, stde
 		BaseURL: ep.DownloadBaseURL,
 		Log:     logger.With("component", "download"),
 	}
-	bar := render.NewProgressBar(stderr, len(queue))
-	downloaded, failures := application.DownloadQueue(ctx, dl, queue, sizeInt, bar.Add)
+	bar := render.NewProgressBar(stderr, len(assembled.Queue))
+	downloaded, failures := application.DownloadQueue(ctx, dl, assembled.Queue, sizeInt, bar.Add)
 	bar.Finish()
 
 	// A Ctrl+C during the download pass cancels every in-flight request, so those
@@ -196,7 +208,7 @@ func runDownload(ctx context.Context, opts options, packs []string, stdout, stde
 		return exitInterrupted
 	}
 
-	fmt.Fprintf(stdout, "\nDone: %d downloaded, %d failed -> %s\n", downloaded, len(failures), baseTarget)
+	fmt.Fprintf(stdout, "\nDone: %d downloaded, %d failed, %d skipped -> %s\n", downloaded, len(failures), assembled.Skipped, baseTarget)
 	render.PrintFailures(stdout, renderFailures(failures), orderedTitles)
 	cliLog.Info(fmt.Sprintf("Download completed: %d succeeded, %d failed", downloaded, len(failures)))
 	return 0
@@ -271,6 +283,8 @@ func parse(args []string, version string, stdout, stderr io.Writer) (opts option
 	fs.BoolVar(&opts.noCache, "C", false, "Disable response caching (shorthand)")
 	fs.BoolVar(&opts.verbose, "verbose", false, "Enable verbose logging to stderr")
 	fs.BoolVar(&opts.verbose, "v", false, "Enable verbose logging to stderr (shorthand)")
+	fs.BoolVar(&opts.force, "force", false, "Re-download and overwrite files that already exist")
+	fs.BoolVar(&opts.force, "f", false, "Re-download and overwrite files that already exist (shorthand)")
 	fs.BoolVar(&showVersion, "version", false, "Show version and exit")
 	fs.Usage = func() { usage(stderr) }
 
@@ -352,6 +366,7 @@ Options (apply to every command):
   -d, --target-directory <dir>   Target directory (default: current directory)
   -s, --size <size>              Icon size: 24, 48, 96, 192, 384, 512 (default: 512)
   -C, --no-cache                 Disable response caching
+  -f, --force                    Re-download and overwrite files that already exist
   -v, --verbose                  Enable verbose logging to stderr
       --version                  Show version and exit
   -h, --help                     Show this help and exit

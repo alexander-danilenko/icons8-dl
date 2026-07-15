@@ -23,22 +23,25 @@ func TestAssembleHappyPath(t *testing.T) {
 		BaseTarget: "/tmp/out",
 	}
 	var pageTotal int32
-	queue, counts, err := Assemble(context.Background(), cat, ws, req, func(delta int) {
+	res, err := Assemble(context.Background(), cat, ws, req, func(delta int) {
 		atomic.AddInt32(&pageTotal, int32(delta))
 	})
 	if err != nil {
 		t.Fatalf("Assemble: %v", err)
 	}
-	if len(queue) != 6 {
-		t.Errorf("queue length = %d, want 6", len(queue))
+	if len(res.Queue) != 6 {
+		t.Errorf("queue length = %d, want 6", len(res.Queue))
 	}
-	if counts["ios"] != 3 || counts["win10"] != 3 {
-		t.Errorf("counts = %v, want ios=3 win10=3", counts)
+	if res.Counts["ios"] != 3 || res.Counts["win10"] != 3 {
+		t.Errorf("counts = %v, want ios=3 win10=3", res.Counts)
+	}
+	if res.Skipped != 0 {
+		t.Errorf("skipped = %d, want 0 (fresh target)", res.Skipped)
 	}
 	if pageTotal != 6 {
 		t.Errorf("onPage delta sum = %d, want 6", pageTotal)
 	}
-	for _, q := range queue {
+	for _, q := range res.Queue {
 		if q.Path == "" {
 			t.Errorf("queued %s has no path", q.Icon.ID)
 		}
@@ -54,12 +57,12 @@ func TestAssembleResolvesFilenamesWithinPack(t *testing.T) {
 	}}
 	ws := &fakeWorkspace{}
 	req := AssembleRequest{Packs: []string{"ios"}, Titles: map[string]string{"ios": "iOS"}, BaseTarget: "/tmp/out"}
-	queue, _, err := Assemble(context.Background(), cat, ws, req, nil)
+	res, err := Assemble(context.Background(), cat, ws, req, nil)
 	if err != nil {
 		t.Fatalf("Assemble: %v", err)
 	}
 	got := map[string]string{}
-	for _, q := range queue {
+	for _, q := range res.Queue {
 		got[q.Icon.ID] = filepath.Base(q.Path)
 	}
 	if got["1"] != "home.png" || got["2"] != "home(1).png" {
@@ -67,21 +70,45 @@ func TestAssembleResolvesFilenamesWithinPack(t *testing.T) {
 	}
 	// Path is under <base>/<SafeStyleDir(title)>.
 	want := filepath.Join("/tmp/out", "iOS", "home.png")
-	if queue[0].Path != want && queue[1].Path != want {
-		t.Errorf("no queued path equals %q (paths: %q, %q)", want, queue[0].Path, queue[1].Path)
+	if res.Queue[0].Path != want && res.Queue[1].Path != want {
+		t.Errorf("no queued path equals %q (paths: %q, %q)", want, res.Queue[0].Path, res.Queue[1].Path)
 	}
 }
 
-func TestAssembleHonorsExistingNames(t *testing.T) {
-	cat := &fakeCatalog{icons: map[string][]domain.Icon{"ios": {{ID: "1", Name: "home"}}}}
-	ws := &fakeWorkspace{existing: []string{"home.png"}}
+func TestAssembleSkipsExistingFiles(t *testing.T) {
+	cat := &fakeCatalog{icons: map[string][]domain.Icon{"ios": {{ID: "1", Name: "home"}, {ID: "2", Name: "user"}}}}
+	// "Home.PNG" already present: the "home" icon is skipped case-insensitively,
+	// "user" is still queued.
+	ws := &fakeWorkspace{existing: []string{"Home.PNG"}}
 	req := AssembleRequest{Packs: []string{"ios"}, Titles: map[string]string{"ios": "iOS"}, BaseTarget: "/tmp/out"}
-	queue, _, err := Assemble(context.Background(), cat, ws, req, nil)
+	res, err := Assemble(context.Background(), cat, ws, req, nil)
 	if err != nil {
 		t.Fatalf("Assemble: %v", err)
 	}
-	if got := filepath.Base(queue[0].Path); got != "home(1).png" {
-		t.Errorf("resolved name = %q, want home(1).png (existing home.png taken)", got)
+	if res.Skipped != 1 {
+		t.Errorf("skipped = %d, want 1", res.Skipped)
+	}
+	if len(res.Queue) != 1 || res.Queue[0].Icon.ID != "2" {
+		t.Errorf("queue = %+v, want only icon 2 (user)", res.Queue)
+	}
+	if res.Counts["ios"] != 2 {
+		t.Errorf("counts[ios] = %d, want 2 (total icons, skipped included)", res.Counts["ios"])
+	}
+}
+
+func TestAssembleForceReDownloadsExisting(t *testing.T) {
+	cat := &fakeCatalog{icons: map[string][]domain.Icon{"ios": {{ID: "1", Name: "home"}}}}
+	ws := &fakeWorkspace{existing: []string{"home.png"}}
+	req := AssembleRequest{Packs: []string{"ios"}, Titles: map[string]string{"ios": "iOS"}, BaseTarget: "/tmp/out", Force: true}
+	res, err := Assemble(context.Background(), cat, ws, req, nil)
+	if err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	if res.Skipped != 0 {
+		t.Errorf("skipped = %d, want 0 under Force", res.Skipped)
+	}
+	if len(res.Queue) != 1 || filepath.Base(res.Queue[0].Path) != "home.png" {
+		t.Errorf("queue = %+v, want home.png queued (overwrite) under Force", res.Queue)
 	}
 }
 
@@ -92,12 +119,12 @@ func TestAssembleAbortsOnFetchError(t *testing.T) {
 	}
 	ws := &fakeWorkspace{}
 	req := AssembleRequest{Packs: []string{"good", "bad"}, BaseTarget: "/tmp/out"}
-	queue, counts, err := Assemble(context.Background(), cat, ws, req, nil)
+	res, err := Assemble(context.Background(), cat, ws, req, nil)
 	if err == nil {
 		t.Fatal("Assemble = nil error, want failure when a pack cannot be fetched")
 	}
-	if queue != nil || counts != nil {
-		t.Errorf("partial queue/counts on abort: queue=%v counts=%v", queue, counts)
+	if res.Queue != nil || res.Counts != nil {
+		t.Errorf("partial queue/counts on abort: queue=%v counts=%v", res.Queue, res.Counts)
 	}
 }
 
@@ -105,7 +132,7 @@ func TestAssembleAbortsOnPrepareError(t *testing.T) {
 	cat := &fakeCatalog{icons: map[string][]domain.Icon{"ios": {{ID: "1", Name: "home"}}}}
 	ws := &fakeWorkspace{prepareErr: errors.New("mkdir denied")}
 	req := AssembleRequest{Packs: []string{"ios"}, BaseTarget: "/tmp/out"}
-	_, _, err := Assemble(context.Background(), cat, ws, req, nil)
+	_, err := Assemble(context.Background(), cat, ws, req, nil)
 	if err == nil {
 		t.Fatal("Assemble = nil error, want failure when Prepare fails")
 	}
@@ -140,7 +167,7 @@ func TestAssemblePreparesBeforeExisting(t *testing.T) {
 	cat := &fakeCatalog{icons: map[string][]domain.Icon{"ios": {{ID: "1", Name: "home"}}}}
 	ws := &orderedWorkspace{}
 	req := AssembleRequest{Packs: []string{"ios"}, Titles: map[string]string{"ios": "iOS"}, BaseTarget: "/tmp/out"}
-	if _, _, err := Assemble(context.Background(), cat, ws, req, nil); err != nil {
+	if _, err := Assemble(context.Background(), cat, ws, req, nil); err != nil {
 		t.Fatalf("Assemble: %v", err)
 	}
 	subdir := filepath.Join("/tmp/out", "iOS")
@@ -154,12 +181,12 @@ func TestAssembleZeroIconsIsNotError(t *testing.T) {
 	cat := &fakeCatalog{icons: map[string][]domain.Icon{"ios": {}}}
 	ws := &fakeWorkspace{}
 	req := AssembleRequest{Packs: []string{"ios"}, Titles: map[string]string{"ios": "iOS"}, BaseTarget: "/tmp/out"}
-	queue, counts, err := Assemble(context.Background(), cat, ws, req, nil)
+	res, err := Assemble(context.Background(), cat, ws, req, nil)
 	if err != nil {
 		t.Fatalf("Assemble: %v", err)
 	}
-	if len(queue) != 0 || counts["ios"] != 0 {
-		t.Errorf("queue=%d counts[ios]=%d, want 0/0", len(queue), counts["ios"])
+	if len(res.Queue) != 0 || res.Counts["ios"] != 0 {
+		t.Errorf("queue=%d counts[ios]=%d, want 0/0", len(res.Queue), res.Counts["ios"])
 	}
 }
 

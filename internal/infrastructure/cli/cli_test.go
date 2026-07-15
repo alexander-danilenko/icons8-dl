@@ -47,6 +47,17 @@ func imageServer(t *testing.T) *httptest.Server {
 	}))
 }
 
+// countingImageServer serves icon bytes and counts every request, so a test can
+// assert how many icons were actually downloaded across runs (skips do not hit
+// it).
+func countingImageServer(t *testing.T, hits *int32) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		atomic.AddInt32(hits, 1)
+		_, _ = w.Write([]byte("PNGDATA"))
+	}))
+}
+
 // stylePacksServer serves a single page mapping the given code→title pairs.
 func stylePacksServer(t *testing.T, pairs map[string]string) *httptest.Server {
 	t.Helper()
@@ -173,6 +184,97 @@ func TestOrchestrationHappyPath(t *testing.T) {
 		if string(got) != "PNGDATA" {
 			t.Errorf("file %s = %q, want PNGDATA", p, got)
 		}
+	}
+}
+
+func TestReRunSkipsDownloadedThenForceReDownloads(t *testing.T) {
+	apiSrv := iconAPIServer(t, 3)
+	defer apiSrv.Close()
+	var imgHits int32
+	imgSrv := countingImageServer(t, &imgHits)
+	defer imgSrv.Close()
+	packSrv := stylePacksServer(t, map[string]string{"ios": "iOS"})
+	defer packSrv.Close()
+
+	dir := t.TempDir()
+	ep := Endpoints{IconsBaseURL: apiSrv.URL, DownloadBaseURL: imgSrv.URL, StylePacksBaseURL: packSrv.URL}
+
+	// First run: fresh target, all three icons download.
+	code, out, _ := runCLI(t, []string{"ios", "-d", dir, "-C"}, ep)
+	if code != 0 {
+		t.Fatalf("first run exit = %d, want 0\n%s", code, out)
+	}
+	if !strings.Contains(out, "3 downloaded") || !strings.Contains(out, "0 skipped") {
+		t.Errorf("first run output = %q, want 3 downloaded / 0 skipped", out)
+	}
+	if got := atomic.LoadInt32(&imgHits); got != 3 {
+		t.Fatalf("first run image hits = %d, want 3", got)
+	}
+
+	// Second run: every file is already present, so nothing downloads.
+	code, out, _ = runCLI(t, []string{"ios", "-d", dir, "-C"}, ep)
+	if code != 0 {
+		t.Fatalf("second run exit = %d, want 0\n%s", code, out)
+	}
+	if !strings.Contains(out, "All 3 icon(s) already downloaded") {
+		t.Errorf("second run output = %q, want all-already-downloaded message", out)
+	}
+	if !strings.Contains(out, "use --force") {
+		t.Errorf("second run output = %q, want --force hint", out)
+	}
+	if got := atomic.LoadInt32(&imgHits); got != 3 {
+		t.Errorf("second run image hits = %d, want 3 (no re-download)", got)
+	}
+
+	// Third run with --force: every file is re-downloaded despite existing.
+	code, out, _ = runCLI(t, []string{"ios", "-d", dir, "-C", "--force"}, ep)
+	if code != 0 {
+		t.Fatalf("force run exit = %d, want 0\n%s", code, out)
+	}
+	if !strings.Contains(out, "3 downloaded") {
+		t.Errorf("force run output = %q, want 3 downloaded", out)
+	}
+	if got := atomic.LoadInt32(&imgHits); got != 6 {
+		t.Errorf("force run image hits = %d, want 6 (3 re-downloaded)", got)
+	}
+}
+
+func TestReRunSkipsPartialAndResumesRemainder(t *testing.T) {
+	apiSrv := iconAPIServer(t, 3)
+	defer apiSrv.Close()
+	var imgHits int32
+	imgSrv := countingImageServer(t, &imgHits)
+	defer imgSrv.Close()
+	packSrv := stylePacksServer(t, map[string]string{"ios": "iOS"})
+	defer packSrv.Close()
+
+	dir := t.TempDir()
+	ep := Endpoints{IconsBaseURL: apiSrv.URL, DownloadBaseURL: imgSrv.URL, StylePacksBaseURL: packSrv.URL}
+
+	// Simulate an interrupted first run: one of the three icons is already on disk.
+	if err := os.MkdirAll(filepath.Join(dir, "iOS"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "iOS", "icon-1.png"), []byte("OLD"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	code, out, _ := runCLI(t, []string{"ios", "-d", dir, "-C"}, ep)
+	if code != 0 {
+		t.Fatalf("resume run exit = %d, want 0\n%s", code, out)
+	}
+	if !strings.Contains(out, "2 downloaded") || !strings.Contains(out, "1 skipped") {
+		t.Errorf("resume output = %q, want 2 downloaded / 1 skipped", out)
+	}
+	if !strings.Contains(out, "Skipping 1 already-downloaded") {
+		t.Errorf("resume output = %q, want skip warning", out)
+	}
+	if got := atomic.LoadInt32(&imgHits); got != 2 {
+		t.Errorf("resume image hits = %d, want 2 (only the two missing icons)", got)
+	}
+	// The pre-existing file is left untouched (not overwritten without --force).
+	if b, _ := os.ReadFile(filepath.Join(dir, "iOS", "icon-1.png")); string(b) != "OLD" {
+		t.Errorf("pre-existing icon-1.png = %q, want OLD (untouched)", b)
 	}
 }
 

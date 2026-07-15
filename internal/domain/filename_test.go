@@ -47,7 +47,7 @@ func TestSafeStyleDir(t *testing.T) {
 }
 
 func TestResolveNamesUnique(t *testing.T) {
-	got := ResolveNames([]Icon{{ID: "1", Name: "home"}, {ID: "2", Name: "settings"}}, nil)
+	got := ResolveNames([]Icon{{ID: "1", Name: "home"}, {ID: "2", Name: "settings"}})
 	if got["1"] != "home.png" {
 		t.Errorf("id 1 = %q, want home.png", got["1"])
 	}
@@ -56,19 +56,12 @@ func TestResolveNamesUnique(t *testing.T) {
 	}
 }
 
-func TestResolveNamesExistingFileConflict(t *testing.T) {
-	got := ResolveNames([]Icon{{ID: "1", Name: "home"}}, []string{"home.png"})
-	if got["1"] != "home(1).png" {
-		t.Errorf("id 1 = %q, want home(1).png", got["1"])
-	}
-}
-
 func TestResolveNamesDuplicateBatch(t *testing.T) {
 	got := ResolveNames([]Icon{
 		{ID: "1", Name: "home"},
 		{ID: "2", Name: "home"},
 		{ID: "3", Name: "home"},
-	}, nil)
+	})
 	want := map[string]string{"1": "home.png", "2": "home(1).png", "3": "home(2).png"}
 	for id, w := range want {
 		if got[id] != w {
@@ -77,16 +70,17 @@ func TestResolveNamesDuplicateBatch(t *testing.T) {
 	}
 }
 
-func TestResolveNamesCaseInsensitive(t *testing.T) {
-	// A pre-existing "Home.PNG" collides with icon "home" case-insensitively.
-	got := ResolveNames([]Icon{{ID: "1", Name: "home"}}, []string{"Home.PNG"})
-	if got["1"] != "home(1).png" {
-		t.Errorf("id 1 = %q, want home(1).png (case-insensitive collision)", got["1"])
+func TestResolveNamesDuplicateBatchCaseInsensitive(t *testing.T) {
+	// Within-batch duplicates collide case-insensitively: "HOME" reuses the
+	// "home.png" slot and gets a suffix, keeping resolution stable across runs.
+	got := ResolveNames([]Icon{{ID: "1", Name: "home"}, {ID: "2", Name: "HOME"}})
+	if got["1"] != "home.png" || got["2"] != "HOME(1).png" {
+		t.Errorf("names = %v, want home.png / HOME(1).png", got)
 	}
 }
 
-func TestResolveNamesEmptyInputs(t *testing.T) {
-	if got := ResolveNames(nil, nil); len(got) != 0 {
-		t.Errorf("ResolveNames(nil, nil) = %v, want empty", got)
+func TestResolveNamesEmptyInput(t *testing.T) {
+	if got := ResolveNames(nil); len(got) != 0 {
+		t.Errorf("ResolveNames(nil) = %v, want empty", got)
 	}
 }
