@@ -8,6 +8,7 @@ package main
 
 import (
 	"os"
+	"runtime/debug"
 
 	"github.com/alexander-danilenko/icons8-dl/internal/infrastructure/api"
 	"github.com/alexander-danilenko/icons8-dl/internal/infrastructure/cli"
@@ -17,8 +18,23 @@ import (
 // GoReleaser sets it to the git tag; it defaults to "dev" for local builds.
 var version = "dev"
 
+// resolveVersion returns the GoReleaser-injected version when present, and
+// otherwise falls back to the module version Go embeds. A `go install
+// module@vX.Y.Z` build reports its tag; a build from VCS reports a
+// pseudo-version (commit + dirty state); only builds with no embedded
+// version info fall through to the "dev" literal.
+func resolveVersion() string {
+	if version != "dev" {
+		return version
+	}
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return info.Main.Version
+	}
+	return version
+}
+
 func main() {
-	os.Exit(cli.Main(os.Args[1:], version, os.Stdout, os.Stderr, cli.Endpoints{
+	os.Exit(cli.Main(os.Args[1:], resolveVersion(), os.Stdout, os.Stderr, cli.Endpoints{
 		IconsBaseURL:      api.DefaultIconsBaseURL,
 		DownloadBaseURL:   api.DefaultDownloadBaseURL,
 		StylePacksBaseURL: api.DefaultStylePacksBaseURL,
