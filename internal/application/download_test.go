@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -107,6 +108,45 @@ func TestAssembleAbortsOnPrepareError(t *testing.T) {
 	_, _, err := Assemble(context.Background(), cat, ws, req, nil)
 	if err == nil {
 		t.Fatal("Assemble = nil error, want failure when Prepare fails")
+	}
+}
+
+// orderedWorkspace records the sequence of Prepare/Existing calls so a test can
+// lock in that a subdir is created before it is scanned for taken names.
+type orderedWorkspace struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (w *orderedWorkspace) Prepare(dir string) error {
+	w.mu.Lock()
+	w.calls = append(w.calls, "prepare:"+dir)
+	w.mu.Unlock()
+	return nil
+}
+
+func (w *orderedWorkspace) Existing(dir string) []string {
+	w.mu.Lock()
+	w.calls = append(w.calls, "existing:"+dir)
+	w.mu.Unlock()
+	return nil
+}
+
+// TestAssemblePreparesBeforeExisting locks the ordering invariant the pure
+// ResolveNames split depends on: the subdir must be created (Prepare) before it
+// is scanned for taken names (Existing), so a fresh subdir reads empty exactly
+// as the old inline os.ReadDir did.
+func TestAssemblePreparesBeforeExisting(t *testing.T) {
+	cat := &fakeCatalog{icons: map[string][]domain.Icon{"ios": {{ID: "1", Name: "home"}}}}
+	ws := &orderedWorkspace{}
+	req := AssembleRequest{Packs: []string{"ios"}, Titles: map[string]string{"ios": "iOS"}, BaseTarget: "/tmp/out"}
+	if _, _, err := Assemble(context.Background(), cat, ws, req, nil); err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	subdir := filepath.Join("/tmp/out", "iOS")
+	want := []string{"prepare:" + subdir, "existing:" + subdir}
+	if len(ws.calls) != 2 || ws.calls[0] != want[0] || ws.calls[1] != want[1] {
+		t.Errorf("call order = %v, want %v (Prepare must precede Existing on the subdir)", ws.calls, want)
 	}
 }
 
