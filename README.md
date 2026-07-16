@@ -1,5 +1,11 @@
 # 🖼️ icons8-dl
 
+[![CI](https://github.com/alexander-danilenko/icons8-dl/actions/workflows/ci.yml/badge.svg)](https://github.com/alexander-danilenko/icons8-dl/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/alexander-danilenko/icons8-dl?logo=github)](https://github.com/alexander-danilenko/icons8-dl/releases/latest)
+[![Go Version](https://img.shields.io/github/go-mod/go-version/alexander-danilenko/icons8-dl?logo=go)](go.mod)
+[![Lint: golangci-lint](https://img.shields.io/badge/lint-golangci--lint-00ADD8?logo=go)](https://github.com/alexander-danilenko/icons8-dl/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/github/license/alexander-danilenko/icons8-dl)](./LICENSE)
+
 A fast, dependency-free command-line tool for downloading PNG icons from
 [Icons8.com](https://icons8.com). Ships as a single static binary — no runtime
 to install.
