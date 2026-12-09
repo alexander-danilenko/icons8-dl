@@ -21,7 +21,7 @@ to install.
 from the [latest release](https://github.com/alexander-danilenko/icons8-dl/releases/latest),
 extract it, and put the `icons8-dl` binary on your `PATH`.
 
-**With Go** (1.26+):
+**With Go** (1.27.5+):
 
 ```bash
 go install github.com/alexander-danilenko/icons8-dl@latest
