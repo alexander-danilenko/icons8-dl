@@ -1,3 +1,3 @@
 module github.com/alexander-danilenko/icons8-dl
 
-go 1.27.5
+go 1.27
